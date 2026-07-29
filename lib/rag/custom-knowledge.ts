@@ -553,6 +553,30 @@ function scoreRecord(query: string, record: CustomKnowledgeRecord) {
 	  }
 
 	  if (
+	    record.id === "custom_2200_thundery_rain_116mm_24min_ww95_not_97_001" &&
+	    (normalizedQuery.includes("ww") ||
+	      normalizedQuery.includes("w1") ||
+	      normalizedQuery.includes("w2") ||
+	      normalizedQuery.includes("รหัส")) &&
+	    (normalizedQuery.includes("22:00") ||
+	      normalizedQuery.includes("22.00") ||
+	      normalizedQuery.includes("2200") ||
+	      normalizedQuery.includes("21:36") ||
+	      normalizedQuery.includes("21.36") ||
+	      normalizedQuery.includes("11.6") ||
+	      normalizedQuery.includes("11.6 มม") ||
+	      normalizedQuery.includes("24 นาที") ||
+	      normalizedQuery.includes("ฝนฟ้าคะนอง") ||
+	      normalizedQuery.includes("ฟ้าคะนอง") ||
+	      normalizedQuery.includes("95") ||
+	      normalizedQuery.includes("97") ||
+	      normalizedQuery.includes("ฝนหนัก") ||
+	      normalizedQuery.includes("ปานกลาง"))
+	  ) {
+	    score += 66;
+	  }
+
+	  if (
 	    record.id === "custom_latest_final_hour_weather_overrides_ww29_71796_001" &&
 	    (normalizedQuery.includes("ww") ||
 	      normalizedQuery.includes("w1") ||
