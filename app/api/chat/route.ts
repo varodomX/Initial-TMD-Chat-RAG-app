@@ -385,7 +385,7 @@ function createKhonKaenRainAnswer(message: string): ChatMessage | undefined {
   };
 }
 
-export async function POST(request: Request) {
+async function handleChat(request: Request, onPhase: (phase: "searching" | "answering") => void) {
   let conversationId = "unknown";
   let latest: ChatMessage | undefined;
   let questionCreatedAt = "";
@@ -480,6 +480,7 @@ export async function POST(request: Request) {
       }
     }
 
+    onPhase("searching");
     const retriever = createRetriever();
     const retrievalQuery = latest.content.trim() || latest.imageName || "รูปภาพ";
     const requestedMatchCount = Number(process.env.RAG_MATCH_COUNT || 6);
@@ -489,6 +490,7 @@ export async function POST(request: Request) {
       hasImage ? Math.min(requestedMatchCount, 6) : Math.max(requestedMatchCount, 12),
     );
     const context = formatSourcesForPrompt(sources);
+    onPhase("answering");
 
     if (!process.env.OPENAI_API_KEY || process.env.AI_PROVIDER === "extractive") {
       const assistantMessage: ChatMessage = {
@@ -681,4 +683,37 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ error: message }, { status: 500 });
   }
+}
+
+// Existing JSON consumers remain supported; the chat UI opts into progress events.
+export async function POST(request: Request) {
+  if (!request.headers.get("Accept")?.includes("application/x-ndjson")) {
+    return handleChat(request, () => {});
+  }
+  const encoder = new TextEncoder();
+  let cancelled = false;
+  const stream = new ReadableStream({
+    async start(controller) {
+      const emit = (event: object) => {
+        if (!cancelled) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+      };
+      try {
+        const response = await handleChat(request, phase => emit({ type: "phase", phase }));
+        const data = await response.json();
+        emit({ ...data, type: response.ok ? "result" : "error", status: response.status });
+      } catch {
+        emit({ type: "error", error: "ตอบคำถามไม่สำเร็จ กรุณาลองอีกครั้ง", status: 500 });
+      } finally {
+        if (!cancelled) controller.close();
+      }
+    },
+    cancel() { cancelled = true; },
+  });
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      "X-Accel-Buffering": "no",
+    },
+  });
 }

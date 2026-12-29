@@ -194,3 +194,43 @@ textarea {
   .suggestions-heading h3, .shuffle-questions { font-size: 10px; }
   .question-suggestions .suggestion-card { padding: 11px 12px; }
 }
+
+/* Connection colours reflect server reachability and actual request progress. */
+.assistant-badge.connection-checking, .assistant-badge.connection-busy { color: #bcecf8; border-color: #386e89; background: #16364b; box-shadow: none; }
+.assistant-badge.connection-offline, .assistant-badge.connection-error { color: #ffc5c5; border-color: #875052; background: #42262e; box-shadow: none; }
+.connection-offline .online-dot, .connection-error .online-dot { background: #ff9292; box-shadow: 0 0 0 3px #ff929218; }
+.recent-conversations { margin-top: 25px; min-height: 110px; }
+.recent-chat-list { display: grid; gap: 4px; max-height: 210px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #33465d transparent; }
+.recent-chat { display: flex; gap: 9px; align-items: flex-start; padding: 9px 10px; width: 100%; border: 1px solid transparent; border-radius: 8px; text-align: left; color: #9eb2ca; font-size: 11px; }
+.recent-chat > svg { flex-shrink: 0; margin-top: 3px; color: #7d9bb5; }
+.recent-chat > span { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.recent-chat time { display: block; font-size: 9px; color: #879cb6; margin-top: 3px; }
+.recent-chat.selected { background: #1b3043; color: #c6edf7; border-color: #30495f; }
+.recent-chat:hover:enabled { background: #20374c; color: #d9f2fb; }
+.history-empty { font-size: 11px; color: #8ea5be; padding: 4px 12px; }
+.history-device-note { color: #8298b2; font-size: 9px; padding: 8px 12px 0; }
+.recent-conversations + .sidebar-topics { margin-top: 24px; }
+.weather-sidebar .knowledge-panel { margin-top: 28px; flex-shrink: 0; }
+.answer-sources { margin: 12px 0 0; }
+.answer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
+.answer-actions .copy-button { margin-top: 0; padding: 6px; }
+.rating-buttons { display: flex; gap: 3px; align-items: center; border-left: 1px solid #2b4056; padding-left: 8px; margin-left: 2px; }
+.rating-buttons .icon-button { width: 29px; height: 29px; }
+.rating-buttons [aria-pressed="true"] { color: #9be6c1; background: #1c493b; box-shadow: inset 0 0 0 1px #3d7e65; }
+.rating-buttons [aria-label="คำตอบควรปรับปรุง"][aria-pressed="true"] { color: #ffcba8; background: #49372d; box-shadow: inset 0 0 0 1px #886345; }
+.no-sources { font-size: 9px; color: #869bb4; margin-top: 8px; }
+.chat-error { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.chat-error > span { min-width: 0; overflow-wrap: anywhere; }
+.error-retry { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; border: 1px solid #9b7c50; padding: 6px 9px; border-radius: 6px; font-size: 11px; }
+.error-retry:hover:enabled { background: #665035; }
+.feedback-notice { display: flex; align-items: center; gap: 7px; color: #9ee3bd; font-size: 11px; margin: 0 0 9px; }
+.storage-notice { padding: 8px 12px; color: #f0cc9e; font-size: 11px; background: #382e24; border-radius: 8px; margin-bottom: 10px; }
+@media (max-width: 600px) {
+  .answer-actions { gap: 4px; }
+  .answer-actions .copy-button { font-size: 9px; }
+  .rating-buttons { padding-left: 4px; }
+  .assistant-badge { max-width: 150px; }
+  .workspace-heading div > span { max-width: 150px; }
+  .chat-error { flex-wrap: wrap; }
+}
+.weather-app .chat-composer textarea:focus-visible { outline: none; }

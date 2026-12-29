@@ -3,7 +3,9 @@
 /* eslint-disable @next/next/no-img-element */
 
 import { type ClipboardEvent, type FormEvent, useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import { useChatSessions, type SavedMessage as Message, type Feedback } from "@/lib/chat-session";
+import { readChatResponse } from "@/lib/chat-stream";
+import { ConnectionStatus, type RequestPhase } from "./components/connection-status";
 import { WeatherMascot } from "./components/weather-mascot";
 import { pickSuggestedQuestions, SUGGESTED_QUESTIONS } from "@/lib/suggested-questions";
 import {
@@ -20,6 +22,9 @@ import {
   MessageSquare,
   Plus,
   Radio,
+  RotateCcw,
+  ThumbsUp,
+  ThumbsDown,
   Shuffle,
   Sparkles,
   ImagePlus,
@@ -27,26 +32,6 @@ import {
   Send,
   X,
 } from "lucide-react";
-
-type Message = {
-  role: "user" | "assistant";
-  content: string;
-  imageName?: string;
-  imageUrl?: string;
-  images?: ChatImage[];
-};
-
-type ChatImage = {
-  name: string;
-  url: string;
-};
-
-type Source = {
-  id: string;
-  content: string;
-  metadata: Record<string, unknown>;
-  score: number;
-};
 
 const TOPICS = [
   { title: "ถอดรหัส SYNOP", description: "เข้าใจรหัสรายงานอากาศ", prompt: "ช่วยอธิบายรหัส SYNOP ww 62 ให้หน่อย", icon: Radio, tone: "blue" },
@@ -189,22 +174,23 @@ async function parseJsonResponse(response: Response) {
 }
 
 export default function Home() {
-  const [conversationId, setConversationId] = useState(() => crypto.randomUUID());
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      role: "assistant",
-      content:
-        "สวัสดีครับ ผมคือน้องแก่นฟ้า จาก TMD KhonKaen Chat ถามเรื่องอุตุนิยมวิทยา รหัส SYNOP หรือข้อมูลสถานีขอนแก่นได้เลยครับ",
-    },
-  ]);
-  const [sources, setSources] = useState<Source[]>([]);
+  const { active, conversations, loaded, storageError, setMessages, startNewConversation, openConversation } = useChatSessions();
+  const conversationId = active.id;
+  const messages = active.messages;
+  const sources = [...messages].reverse().find(message => message.role === "assistant")?.sources ?? [];
   const [input, setInput] = useState("");
   const [error, setError] = useState("");
   const [selectedImage, setSelectedImage] = useState<{
     file: File;
     previewUrl: string;
   } | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
+  const [phase, setPhase] = useState<RequestPhase>("idle");
+  const isLoading = phase === "uploading" || phase === "sending" || phase === "searching" || phase === "answering";
+  const requestLockRef = useRef(false);
+  const [failedRequest, setFailedRequest] = useState<{ context: Message[]; replaceId?: string } | null>(null);
+  const [feedbackPending, setFeedbackPending] = useState<string | null>(null);
+  const feedbackLockRef = useRef(false);
+  const [feedbackNotice, setFeedbackNotice] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [copyError, setCopyError] = useState("");
@@ -214,18 +200,18 @@ export default function Home() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const canSubmit =
-    (input.trim().length > 0 || Boolean(selectedImage)) && !isLoading;
+    (input.trim().length > 0 || Boolean(selectedImage)) && !isLoading && loaded;
   const sourceCount = sources.length;
   const isWelcome = messages.length === 1;
 
   useEffect(() => {
-    if (messages.length > 1) {
+    if (loaded && messages.length > 1) {
       endRef.current?.scrollIntoView({
         behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
         block: "end",
       });
     }
-  }, [messages, isLoading]);
+  }, [messages, isLoading, loaded]);
 
   useEffect(() => () => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -262,7 +248,7 @@ export default function Home() {
   }
 
   function onImageSelected(file?: File) {
-    if (!file) return;
+    if (!file || requestLockRef.current) return;
 
     if (!file.type.startsWith("image/")) {
       setError("กรุณาเลือกไฟล์รูปภาพ");
@@ -310,7 +296,7 @@ export default function Home() {
     const namedFile =
       file.name && file.name !== "image.png"
         ? file
-        : new File([file], `pasted-image-${Date.now()}.${extension}`, {
+        : new File([file], `pasted-image-${crypto.randomUUID()}.${extension}`, {
             type: file.type,
           });
 
@@ -337,46 +323,125 @@ export default function Home() {
     return data.image as { name: string; url: string };
   }
 
+  async function requestAnswer(context: Message[], replaceId?: string) {
+    setPhase("sending");
+    setFailedRequest({ context, replaceId });
+    const response = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+      body: JSON.stringify({
+        conversationId,
+        // UI sources, ratings and IDs are not part of the model context.
+        messages: context.map(({ role, content, imageName, imageUrl, images }) => ({ role, content, imageName, imageUrl, images })),
+      }),
+    });
+    const data = await readChatResponse(response, setPhase);
+    const answer: Message = {
+      ...data.message,
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+      sources: data.sources,
+      feedback: null,
+    };
+    setMessages(current => replaceId
+      ? current.map(message => message.id === replaceId ? answer : message)
+      : [...current, answer]);
+    setFailedRequest(null);
+  }
+
   async function sendMessage(nextInput?: string) {
     const content = (nextInput ?? input).trim();
-    if ((!content && !selectedImage) || isLoading) return;
-
-    setIsLoading(true);
+    if ((!content && !selectedImage) || requestLockRef.current || feedbackLockRef.current || !loaded) return;
+    requestLockRef.current = true;
+    setPhase(selectedImage ? "uploading" : "sending");
     setError("");
-
+    setFailedRequest(null);
+    setFeedbackNotice("");
     try {
       const image = await uploadSelectedImage();
       const userMessage: Message = {
+        id: crypto.randomUUID(),
+        createdAt: new Date().toISOString(),
         role: "user",
         content: content || "ช่วยวิเคราะห์รูปนี้ให้หน่อย",
         imageName: image?.name,
         imageUrl: image?.url,
       };
-      const nextMessages: Message[] = [...messages, userMessage];
-
-      setMessages(nextMessages);
+      const context = [...messages, userMessage];
+      setMessages(context);
       setInput("");
       removeSelectedImage();
-
-      const response = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conversationId, messages: nextMessages }),
-      });
-      const data = await parseJsonResponse(response);
-
-      if (!response.ok) {
-        throw new Error(data.error || "ส่งข้อความไม่สำเร็จ");
-      }
-
-      setMessages((current) => [...current, data.message]);
-      setSources(data.sources ?? []);
+      await requestAnswer(context);
+      setPhase("idle");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "เกิดข้อผิดพลาด");
+      setPhase("error");
     } finally {
-      setIsLoading(false);
+      requestLockRef.current = false;
       inputRef.current?.focus();
     }
+  }
+
+  async function retryAnswer(context: Message[], replaceId?: string) {
+    if (requestLockRef.current || feedbackLockRef.current || !loaded) return;
+    requestLockRef.current = true;
+    setError("");
+    setFeedbackNotice("");
+    try {
+      await requestAnswer(context, replaceId);
+      setPhase("idle");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "ตอบใหม่ไม่สำเร็จ");
+      setPhase("error");
+    } finally {
+      requestLockRef.current = false;
+      inputRef.current?.focus();
+    }
+  }
+
+  async function rateAnswer(message: Message, index: number, rating: Exclude<Feedback, null>) {
+    if (feedbackLockRef.current || requestLockRef.current) return;
+    const nextRating = message.feedback === rating ? null : rating;
+    const question = messages.slice(0, index).reverse().find(item => item.role === "user");
+    feedbackLockRef.current = true;
+    setFeedbackPending(message.id);
+    setFeedbackNotice("");
+    setCopyError("");
+    try {
+      const response = await fetch("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversationId, messageId: message.id, rating: nextRating, question: question?.content || "", answer: message.content }),
+      });
+      const data = await parseJsonResponse(response);
+      if (!response.ok || data.ok !== true) throw new Error(data.error || "บันทึกคะแนนไม่สำเร็จ");
+      setMessages(current => current.map(item => item.id === message.id ? { ...item, feedback: nextRating } : item));
+      setFeedbackNotice(nextRating ? "ขอบคุณสำหรับความคิดเห็นครับ บันทึกคะแนนแล้ว" : "ยกเลิกคะแนนแล้ว");
+    } catch (caught) {
+      setCopyError(caught instanceof Error ? caught.message : "บันทึกคะแนนไม่สำเร็จ");
+    } finally {
+      feedbackLockRef.current = false;
+      setFeedbackPending(null);
+    }
+  }
+
+  function resetConversationUi() {
+    setMenuOpen(false);
+    setCopiedIndex(null);
+    setCopyError("");
+    setFeedbackNotice("");
+    setFailedRequest(null);
+    setPhase("idle");
+    removeSelectedImage();
+    setInput("");
+    setError("");
+  }
+
+  function resumeConversation(id: string) {
+    if (requestLockRef.current || feedbackLockRef.current) return;
+    resetConversationUi();
+    openConversation(id);
+    inputRef.current?.focus();
   }
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -385,22 +450,9 @@ export default function Home() {
   }
 
   function startNewChat() {
-    if (isLoading) return;
-    setMenuOpen(false);
-    setCopiedIndex(null);
-    setCopyError("");
-    removeSelectedImage();
-    setConversationId(crypto.randomUUID());
-    setMessages([
-      {
-        role: "assistant",
-        content:
-          "สวัสดีครับ ผมคือน้องแก่นฟ้า จาก TMD KhonKaen Chat ถามเรื่องอุตุนิยมวิทยา รหัส SYNOP หรือข้อมูลสถานีขอนแก่นได้เลยครับ",
-      },
-    ]);
-    setSources([]);
-    setInput("");
-    setError("");
+    if (requestLockRef.current || feedbackLockRef.current || !loaded) return;
+    resetConversationUi();
+    startNewConversation();
     inputRef.current?.focus();
   }
 
@@ -413,12 +465,24 @@ export default function Home() {
           <div><span className="brand-eyebrow">THAI METEOROLOGICAL DEPARTMENT</span><h1>TMD KhonKaen<span>ผู้ช่วยอุตุนิยมวิทยา</span></h1></div>
           <button className="icon-button mobile-close" aria-label="ปิดเมนู" onClick={() => setMenuOpen(false)}><X size={19} /></button>
         </div>
-        <button className="new-chat-button" onClick={startNewChat} disabled={isLoading} type="button"><Plus size={18} />เริ่มแชตใหม่<Plus className="new-chat-end" size={14} /></button>
+        <button className="new-chat-button" onClick={startNewChat} disabled={isLoading || !!feedbackPending || !loaded} type="button"><Plus size={18} />เริ่มแชตใหม่<Plus className="new-chat-end" size={14} /></button>
         <nav className="sidebar-nav" aria-label="เมนูหลัก">
           <span className="section-label">พื้นที่ทำงาน</span>
           <button className="nav-item active" onClick={() => setMenuOpen(false)} aria-current="page"><MessageSquare size={18} />สนทนากับแก่นฟ้า<span className="nav-dot" /></button>
-          <Link className="nav-item" href="/chat_logs"><History size={18} />ประวัติการสนทนา<ArrowUpRight size={14} /></Link>
+          <a className="nav-item" href="#recent-conversations" onClick={(event) => { event.preventDefault(); document.getElementById("recent-conversations")?.focus(); }}><History size={18} />ประวัติการสนทนา<ChevronRight size={14} /></a>
         </nav>
+        <section className="recent-conversations" id="recent-conversations" tabIndex={-1} aria-label="ประวัติการสนทนา">
+          <h2 className="section-label">แชตล่าสุด</h2>
+          <div className="recent-chat-list">
+            {conversations.filter(item => item.messages.some(message => message.role === "user")).map(item => (
+              <button key={item.id} className={`recent-chat ${item.id === conversationId ? "selected" : ""}`} disabled={isLoading || !!feedbackPending} onClick={() => resumeConversation(item.id)} aria-current={item.id === conversationId ? "true" : undefined} title={item.title}>
+                <MessageSquare size={14} /><span>{item.title}<time dateTime={item.updatedAt}>{new Date(item.updatedAt).toLocaleDateString("th-TH", { day: "numeric", month: "short" })}</time></span>
+              </button>
+            ))}
+            {loaded && !conversations.some(item => item.messages.length > 1) && <p className="history-empty">เริ่มถาม แล้วแชตจะปรากฏที่นี่</p>}
+          </div>
+          <p className="history-device-note">เก็บ 30 แชตล่าสุดในเบราว์เซอร์นี้</p>
+        </section>
         <section className="sidebar-topics">
           <h2 className="section-label">เริ่มต้นจากเรื่องที่สนใจ</h2>
           {TOPICS.map(({ title, prompt, icon: Icon }) => <button className="topic-link" key={title} onClick={() => chooseTopic(prompt)}><Icon size={17} />{title}<ChevronRight size={14} /></button>)}
@@ -435,11 +499,8 @@ export default function Home() {
         <header className="workspace-header">
           <div className="workspace-heading"><button className="icon-button menu-toggle" aria-label="เปิดเมนู" aria-expanded={menuOpen} aria-controls="chat-sidebar" onClick={() => setMenuOpen(true)}><Menu size={21} /></button><span className="header-symbol"><CloudSun size={21} /></span><div>น้องแก่นฟ้า<span>ผู้ช่วยเรื่องฟ้า ฝน และอุตุนิยมวิทยา</span></div></div>
           <div className="header-actions">
-            <span className="assistant-badge" role="status">
-              <span className="online-dot" aria-hidden="true" />
-              <span className="online-name">น้องแก่นฟ้า</span> online
-            </span>
-            <button className="icon-button mobile-new-chat" aria-label="เริ่มแชตใหม่" disabled={isLoading} onClick={startNewChat}><Plus size={21} /></button>
+            <ConnectionStatus phase={phase} />
+            <button className="icon-button mobile-new-chat" aria-label="เริ่มแชตใหม่" disabled={isLoading || !!feedbackPending || !loaded} onClick={startNewChat}><Plus size={21} /></button>
           </div>
         </header>
 
@@ -455,29 +516,43 @@ export default function Home() {
                 <div className="welcome-tip"><ImagePlus size={15} /> แนบภาพเมฆ เพื่อให้ช่วยวิเคราะห์ได้ด้วยนะครับ</div>
               </section>
             ) : <div className="message-list" role="log" aria-label="ข้อความสนทนา" aria-live="polite" aria-relevant="additions">
-              {messages.map((message, index) => <article className={`chat-message ${message.role}`} key={index}>
+              {messages.map((message, index) => <article className={`chat-message ${message.role}`} key={message.id}>
                 <div className="message-avatar">{message.role === "assistant" ? <WeatherMascot compact /> : "คุณ"}</div>
                 <div className="message-body"><div className="message-author">{message.role === "assistant" ? "น้องแก่นฟ้า" : "คุณ"}{message.role === "assistant" && <span>AI</span>}</div>
                   <div className="message-bubble">
                     {message.images?.length ? <div className="message-images">{message.images.map((image) => <figure key={`${image.url}-${image.name}`}><img alt={image.name} src={image.url} /><figcaption>{image.name}</figcaption></figure>)}</div> : message.imageUrl ? <img className="uploaded-image" alt={message.imageName || "รูปภาพที่แนบ"} src={message.imageUrl} /> : null}
                     <MessageText content={message.content} />
                   </div>
-                  {message.role === "assistant" && index > 0 && <button className="copy-button" onClick={() => void copyMessage(message.content, index)} aria-label="คัดลอกคำตอบ">{copiedIndex === index ? <Check size={13} /> : <Copy size={13} />}{copiedIndex === index ? "คัดลอกแล้ว" : "คัดลอกคำตอบ"}</button>}
+                  {message.role === "assistant" && index > 0 && <>
+                    {message.sources?.length ? <details className="source-panel answer-sources"><summary><Database size={15} />แหล่งข้อมูลประกอบคำตอบ<span>{message.sources.length} รายการ</span><ChevronRight size={15} /></summary><div className="source-list">{message.sources.map((source, sourceIndex) => <article key={`${source.id}-${sourceIndex}`}><span className="source-number">{sourceIndex + 1}</span><div><h3>{String(source.metadata.title || source.metadata.source || source.id)}{typeof source.metadata.page === "number" ? ` · หน้า ${source.metadata.page}` : ""}</h3><p>{source.content}</p></div></article>)}</div></details> : <p className="no-sources">คำตอบนี้ไม่มีเอกสารอ้างอิงแนบมา</p>}
+                    <div className="answer-actions">
+                      <button className="copy-button" onClick={() => void copyMessage(message.content, index)} aria-label="คัดลอกคำตอบ">{copiedIndex === index ? <Check size={13} /> : <Copy size={13} />}{copiedIndex === index ? "คัดลอกแล้ว" : "คัดลอก"}</button>
+                      <button className="copy-button retry-answer" disabled={isLoading || !!feedbackPending} onClick={() => void retryAnswer(messages.slice(0, index), message.id)}><RotateCcw size={13} />ลองตอบใหม่</button>
+                      <div className="rating-buttons" aria-label="ให้คะแนนคำตอบ">
+                        <button className="icon-button" aria-label="คำตอบมีประโยชน์" aria-pressed={message.feedback === "up"} disabled={isLoading || !!feedbackPending} onClick={() => void rateAnswer(message, index, "up")}><ThumbsUp size={14} /></button>
+                        <button className="icon-button" aria-label="คำตอบควรปรับปรุง" aria-pressed={message.feedback === "down"} disabled={isLoading || !!feedbackPending} onClick={() => void rateAnswer(message, index, "down")}><ThumbsDown size={14} /></button>
+                        {feedbackPending === message.id && <Loader2 className="animate-spin" size={13} aria-label="กำลังบันทึกคะแนน" />}
+                      </div>
+                    </div>
+                  </>}
+                  {message.role === "user" && index === messages.length - 1 && !isLoading && <button className="copy-button retry-pending" disabled={!!feedbackPending} onClick={() => void retryAnswer(messages)}><RotateCcw size={13} />ลองส่งอีกครั้ง</button>}
                 </div>
               </article>)}
-              {isLoading && <div className="loading-message" role="status"><Loader2 className="animate-spin" size={17} /><span>แก่นฟ้ากำลังค้นข้อมูลและเตรียมคำตอบ<span className="loading-dots">...</span></span></div>}
+              {isLoading && <div className="loading-message" role="status"><Loader2 className="animate-spin" size={17} /><span>{phase === "uploading" ? "กำลังอัปโหลดรูปภาพ" : phase === "answering" ? "แก่นฟ้ากำลังเรียบเรียงคำตอบ" : phase === "searching" ? "แก่นฟ้ากำลังค้นข้อมูลอ้างอิง" : "กำลังส่งคำถามให้แก่นฟ้า"}<span className="loading-dots">...</span></span></div>}
             </div>}
-            {sourceCount > 0 && <details className="source-panel"><summary><Database size={15} />แหล่งข้อมูลประกอบคำตอบ<span>{sourceCount} รายการ</span><ChevronRight size={15} /></summary><div className="source-list">{sources.map((source, index) => <article key={`${source.id}-${index}`}><span className="source-number">{index + 1}</span><div><h3>{String(source.metadata.title || source.metadata.source || source.id)}</h3><p>{source.content}</p></div></article>)}</div></details>}
+
             {!isWelcome && !isLoading && <QuestionSuggestions key={conversationId} onSelect={chooseTopic} />}
             <div ref={endRef} />
           </div>
         </div>
 
         <div className="composer-area">
-          {(error || copyError) && <div className="chat-error" role="alert">{error || copyError}</div>}
+          {storageError && <div className="storage-notice" role="status">{storageError}</div>}
+          {feedbackNotice && <p className="feedback-notice" role="status"><Check size={13} />{feedbackNotice}</p>}
+          {(error || copyError) && <div className="chat-error" role="alert"><span>{error || copyError}</span>{error && <button className="error-retry" disabled={isLoading || !!feedbackPending} onClick={() => failedRequest ? void retryAnswer(failedRequest.context, failedRequest.replaceId) : void sendMessage()}><RotateCcw size={14} />ลองอีกครั้ง</button>}</div>}
           <form className="chat-composer" onSubmit={onSubmit}>
             {selectedImage && <div className="attachment-preview"><img alt={selectedImage.file.name} src={selectedImage.previewUrl} /><div><strong>รูปภาพที่แนบ</strong><span>{selectedImage.file.name}</span></div><button aria-label="นำรูปภาพออก" className="icon-button" onClick={removeSelectedImage} type="button"><X size={17} /></button></div>}
-            <textarea ref={inputRef} aria-label="คำถามถึงน้องแก่นฟ้า" onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void sendMessage(); } }} onPaste={onImagePaste} placeholder="วันนี้อยากรู้เรื่องอากาศอะไร ถามแก่นฟ้าได้เลย…" rows={2} value={input} />
+            <textarea ref={inputRef} disabled={phase === "uploading" || !loaded} aria-label="คำถามถึงน้องแก่นฟ้า" onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void sendMessage(); } }} onPaste={onImagePaste} placeholder="วันนี้อยากรู้เรื่องอากาศอะไร ถามแก่นฟ้าได้เลย…" rows={2} value={input} />
             <div className="composer-toolbar"><input accept="image/gif,image/jpeg,image/png,image/webp" className="hidden" onChange={(event) => onImageSelected(event.target.files?.[0])} ref={fileInputRef} type="file" /><button aria-label="แนบรูปภาพ" className="attach-button" onClick={() => fileInputRef.current?.click()} disabled={isLoading} type="button"><ImagePlus size={18} /><span>แนบรูปภาพ</span></button><span className="keyboard-hint">Enter เพื่อส่ง · Shift + Enter ขึ้นบรรทัดใหม่</span><button aria-label="ส่งข้อความ" className="send-button" disabled={!canSubmit} type="submit">{isLoading ? <Loader2 className="animate-spin" size={17} /> : <Send size={17} />}<span>ส่งข้อความ</span></button></div>
           </form>
           <p className="composer-disclaimer"><Sparkles size={12} /> แก่นฟ้าเป็นผู้ช่วย AI ควรตรวจสอบข้อมูลสำคัญกับประกาศกรมอุตุนิยมวิทยา</p>

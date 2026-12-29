@@ -71,6 +71,8 @@ function getPool() {
   if (!pool) {
     pool = new Pool({
       connectionString: process.env.DATABASE_URL,
+      connectionTimeoutMillis: 5000,
+      query_timeout: 5000,
       ssl: shouldUseSsl(process.env.DATABASE_URL)
         ? { rejectUnauthorized: false }
         : undefined,
@@ -361,4 +363,55 @@ export async function readChatQuestionHistory(limit = 200) {
   }
 
   return questionEntries;
+}
+
+export type AnswerFeedback = {
+  conversationId: string;
+  messageId: string;
+  rating: "up" | "down" | null;
+  question: string;
+  answer: string;
+  createdAt: string;
+};
+
+let feedbackTableReady = false;
+
+/** Acknowledge feedback only when at least one persistent store accepts it. */
+export async function appendAnswerFeedback(entry: AnswerFeedback) {
+  const db = getPool();
+  const writes: Promise<unknown>[] = [
+    (async () => {
+      await mkdir(logDir, { recursive: true });
+      await appendFile(path.join(logDir, "answer_feedback.jsonl"), `${JSON.stringify(entry)}\n`, "utf8");
+    })(),
+  ];
+  if (db) {
+    writes.push((async () => {
+      if (!feedbackTableReady) {
+        await db.query(`create table if not exists chat_answer_feedback (
+          conversation_id text not null,
+          message_id text not null,
+          rating text check (rating in ('up', 'down')),
+          question text not null,
+          answer text not null,
+          updated_at timestamptz not null,
+          primary key (conversation_id, message_id)
+        )`);
+        feedbackTableReady = true;
+      }
+      await db.query(`insert into chat_answer_feedback
+        (conversation_id, message_id, rating, question, answer, updated_at)
+        values ($1, $2, $3, $4, $5, $6)
+        on conflict (conversation_id, message_id) do update set
+          rating = excluded.rating,
+          question = excluded.question,
+          answer = excluded.answer,
+          updated_at = excluded.updated_at`,
+      [entry.conversationId, entry.messageId, entry.rating, entry.question, entry.answer, entry.createdAt]);
+    })());
+  }
+  const outcomes = await Promise.allSettled(writes);
+  if (!outcomes.some(outcome => outcome.status === "fulfilled")) {
+    throw new Error("Feedback storage is unavailable");
+  }
 }
