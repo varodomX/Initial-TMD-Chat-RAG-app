@@ -2,11 +2,23 @@
 
 /* eslint-disable @next/next/no-img-element */
 
-import { type ClipboardEvent, type FormEvent, useMemo, useRef, useState } from "react";
+import { type ClipboardEvent, type FormEvent, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import {
+  ArrowUpRight,
   BookOpen,
+  Check,
+  ChevronRight,
+  CloudSun,
+  Copy,
   Database,
+  History,
+  MapPin,
+  Menu,
+  MessageSquare,
+  Plus,
+  Radio,
+  Sparkles,
   ImagePlus,
   Loader2,
   Send,
@@ -32,6 +44,20 @@ type Source = {
   metadata: Record<string, unknown>;
   score: number;
 };
+
+const TOPICS = [
+  { title: "ถอดรหัส SYNOP", description: "เข้าใจรหัสรายงานอากาศ", prompt: "ช่วยอธิบายรหัส SYNOP ww 62 ให้หน่อย", icon: Radio, tone: "blue" },
+  { title: "รู้จักเมฆบนท้องฟ้า", description: "ชนิดเมฆและลักษณะที่สังเกตได้", prompt: "เมฆแต่ละชนิดมีลักษณะต่างกันอย่างไร", icon: CloudSun, tone: "amber" },
+  { title: "ข้อมูลสถานีขอนแก่น", description: "ค้นความรู้เกี่ยวกับสถานี", prompt: "ขอข้อมูลเกี่ยวกับสถานีอุตุนิยมวิทยาขอนแก่น", icon: MapPin, tone: "mint" },
+];
+
+function MessageText({ content }: { content: string }) {
+  return <div className="message-text">{content.split(/(\*\*[^*]+\*\*)/g).map((part, index) =>
+    part.startsWith("**") && part.endsWith("**")
+      ? <strong key={index}>{part.slice(2, -2)}</strong>
+      : <span key={index}>{part}</span>,
+  )}</div>;
+}
 
 const MAX_UPLOAD_IMAGE_SIDE = 1600;
 const UPLOAD_IMAGE_QUALITY = 0.82;
@@ -89,6 +115,8 @@ async function optimizeImageForUpload(file: File) {
 }
 
 function RadarMascot({ compact = false }: { compact?: boolean }) {
+  const id = useId();
+
   return (
     <svg
       aria-hidden="true"
@@ -97,17 +125,17 @@ function RadarMascot({ compact = false }: { compact?: boolean }) {
       viewBox="0 0 120 120"
     >
       <defs>
-        <linearGradient id="mascotCloud" x1="26" x2="92" y1="34" y2="91">
+        <linearGradient id={`${id}-cloud`} x1="26" x2="92" y1="34" y2="91">
           <stop stopColor="#F8FAFC" />
           <stop offset="0.52" stopColor="#A7F3D0" />
           <stop offset="1" stopColor="#38BDF8" />
         </linearGradient>
-        <linearGradient id="mascotGlow" x1="24" x2="96" y1="20" y2="106">
+        <linearGradient id={`${id}-glow`} x1="24" x2="96" y1="20" y2="106">
           <stop stopColor="#22D3EE" />
           <stop offset="1" stopColor="#6366F1" />
         </linearGradient>
         <filter
-          id="softGlow"
+          id={`${id}-shadow`}
           colorInterpolationFilters="sRGB"
           filterUnits="userSpaceOnUse"
           height="118"
@@ -118,10 +146,10 @@ function RadarMascot({ compact = false }: { compact?: boolean }) {
           <feDropShadow dx="0" dy="10" floodColor="#22D3EE" floodOpacity="0.25" stdDeviation="8" />
         </filter>
       </defs>
-      <g filter="url(#softGlow)">
+      <g filter={`url(#${id}-shadow)`}>
         <path
           d="M32 70c-8.8 0-16-7.2-16-16s7.2-16 16-16c2.5 0 4.9.6 7 1.6C43.2 29.4 53.3 22 65 22c14.6 0 26.6 11.1 28 25.3 6.6 2.1 11 8.2 11 15.3C104 71.7 96.7 79 87.6 79H32Z"
-          fill="url(#mascotCloud)"
+          fill={`url(#${id}-cloud)`}
           stroke="#BAE6FD"
           strokeWidth="3"
         />
@@ -149,7 +177,7 @@ function RadarMascot({ compact = false }: { compact?: boolean }) {
         />
         <path
           d="M60 22V12m-13 8c-5.7-5.1-13.5-7.3-21-5.7m47 5.7c5.7-5.1 13.5-7.3 21-5.7"
-          stroke="url(#mascotGlow)"
+          stroke={`url(#${id}-glow)`}
           strokeLinecap="round"
           strokeWidth="4"
         />
@@ -216,12 +244,49 @@ export default function Home() {
     previewUrl: string;
   } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+  const [copyError, setCopyError] = useState("");
+  const endRef = useRef<HTMLDivElement>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const canSubmit =
     (input.trim().length > 0 || Boolean(selectedImage)) && !isLoading;
-  const sourceCount = useMemo(() => sources.length, [sources]);
+  const sourceCount = sources.length;
+  const isWelcome = messages.length === 1;
+
+  useEffect(() => {
+    if (messages.length > 1) {
+      endRef.current?.scrollIntoView({
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+        block: "end",
+      });
+    }
+  }, [messages, isLoading]);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+  }, []);
+
+  function chooseTopic(prompt: string) {
+    setInput(prompt);
+    setMenuOpen(false);
+    inputRef.current?.focus();
+  }
+
+  async function copyMessage(content: string, index: number) {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopyError("");
+      setCopiedIndex(index);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedIndex(null), 2000);
+    } catch {
+      setCopyError("คัดลอกไม่สำเร็จ กรุณาเลือกข้อความแล้วคัดลอกอีกครั้ง");
+    }
+  }
 
   function removeSelectedImage() {
     if (selectedImage) {
@@ -359,6 +424,10 @@ export default function Home() {
   }
 
   function startNewChat() {
+    if (isLoading) return;
+    setMenuOpen(false);
+    setCopiedIndex(null);
+    setCopyError("");
     removeSelectedImage();
     setConversationId(crypto.randomUUID());
     setMessages([
@@ -375,263 +444,78 @@ export default function Home() {
   }
 
   return (
-    <main className="relative min-h-screen overflow-hidden bg-[#030305] text-zinc-100">
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_20%_18%,rgba(36,199,184,0.22),transparent_28%),radial-gradient(circle_at_83%_15%,rgba(244,63,94,0.18),transparent_25%),radial-gradient(circle_at_75%_86%,rgba(245,158,11,0.12),transparent_28%)]" />
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-cyan-400 via-fuchsia-500 to-amber-400" />
-
-      <div className="relative grid min-h-dvh xl:min-h-screen xl:grid-cols-[300px_minmax(0,1fr)]">
-        <aside className="hidden min-h-0 flex-col gap-5 border-b border-white/10 bg-zinc-950/80 p-4 backdrop-blur-xl xl:flex xl:h-screen xl:border-b-0 xl:border-r xl:p-5">
-          <div className="flex items-center gap-3">
-            <span className="grid size-12 place-items-center rounded-md border border-cyan-300/25 bg-cyan-300/10 shadow-[0_0_35px_rgba(34,211,238,0.2)]">
-              <RadarMascot compact />
-            </span>
-            <div>
-              <h1 className="text-lg font-semibold leading-tight text-white">
-                TMD KhonKaen Chat
-              </h1>
-              <p className="text-xs text-zinc-500">น้องแก่นฟ้า AI Weather Assistant</p>
-            </div>
-          </div>
-
-          <button
-            className="flex h-10 items-center justify-center rounded-md border border-white/10 bg-white/[0.06] text-sm font-medium text-zinc-100 transition hover:border-cyan-300/50 hover:bg-cyan-300/10"
-            onClick={startNewChat}
-            type="button"
-          >
-            + New Chat
-          </button>
-
-          <section className="grid gap-3 rounded-md border border-white/10 bg-white/[0.035] p-3">
-            <div className="grid grid-cols-[22px_1fr_auto] items-center gap-3 text-xs text-zinc-400">
-              <Database className="text-cyan-300" size={17} />
-              <span>Retriever</span>
-              <strong className="rounded bg-cyan-300/10 px-2 py-1 font-medium text-cyan-100">
-                {sourceCount ? `${sourceCount} hits` : "ready"}
-              </strong>
-            </div>
-            <div className="grid grid-cols-[22px_1fr_auto] items-center gap-3 text-xs text-zinc-400">
-              <BookOpen className="text-fuchsia-300" size={17} />
-              <span>Mode</span>
-              <strong className="rounded bg-fuchsia-300/10 px-2 py-1 font-medium text-fuchsia-100">
-                RAG
-              </strong>
-            </div>
-          </section>
-
-          <section className="grid gap-2">
-            <h2 className="px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-zinc-600">
-              Main
-            </h2>
-            {["Templates", "Saved Chat", "Files", "Integrations"].map(
-              (item) => (
-                <button
-                  className="flex h-9 items-center rounded-md px-3 text-left text-sm text-zinc-400 transition hover:bg-white/[0.06] hover:text-white"
-                  key={item}
-                  type="button"
-                >
-                  {item}
-                </button>
-              ),
-            )}
-            <Link
-              className="flex h-9 items-center rounded-md px-3 text-left text-sm text-zinc-400 transition hover:bg-white/[0.06] hover:text-white"
-              href="/chat_logs"
-            >
-              chat_logs
-            </Link>
-          </section>
-
-          <section className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto">
-            <h2 className="px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-zinc-600">
-              Knowledge
-            </h2>
-            <div className="grid gap-3 rounded-md border border-white/10 bg-white/[0.035] p-4">
-              <RadarMascot />
-              <div className="grid gap-1">
-                <p className="text-sm font-medium text-zinc-100">น้องแก่นฟ้า</p>
-                <p className="text-xs leading-5 text-zinc-500">
-                  ผู้ช่วยแชตสำหรับงานอุตุนิยมวิทยาขอนแก่น
-                </p>
-              </div>
-            </div>
-          </section>
-        </aside>
-
-        <section className="grid h-dvh min-w-0 grid-rows-[minmax(0,1fr)_auto_auto] gap-0 p-0 xl:h-screen xl:grid-rows-[auto_minmax(0,1fr)_auto_auto] xl:gap-4 xl:p-6">
-          <header className="hidden flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4 xl:flex">
-            <nav className="flex items-center gap-5 text-xs font-medium text-zinc-500">
-              <span className="text-zinc-100">Workspace</span>
-              <span>Synop</span>
-              <span>Cloud Atlas</span>
-              <span>Station</span>
-            </nav>
-            <div className="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-xs text-zinc-400">
-              Production
-            </div>
-          </header>
-
-          <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-col overflow-hidden border-white/10 bg-zinc-950/60 xl:rounded-md xl:border xl:shadow-[0_0_0_1px_rgba(34,211,238,0.12),0_0_70px_rgba(236,72,153,0.16)]">
-            <div className="flex min-h-12 items-center justify-between border-b border-white/10 px-4">
-              <div className="flex items-center gap-2 text-sm font-medium text-zinc-200">
-                <span className="size-3 rounded-full border border-cyan-300 bg-cyan-300 shadow-[0_0_16px_rgba(34,211,238,0.75)]" />
-                TMD KhonKaen Chat
-              </div>
-              <span className="rounded border border-white/10 bg-white/[0.04] px-2 py-1 text-xs text-zinc-500">
-                น้องแก่นฟ้า online
-              </span>
-            </div>
-
-            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3 sm:gap-4 sm:p-5">
-              <div className="hidden gap-1 border-b border-white/10 pb-4 xl:grid">
-                <div className="flex flex-wrap items-center gap-4">
-                  <RadarMascot />
-                  <div>
-                    <p className="text-2xl font-semibold text-white">
-                      TMD KhonKaen Chat
-                    </p>
-                    <p className="text-sm text-zinc-500">
-                      ถามฟ้า ถามฝน ถามน้องแก่นฟ้า
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              {messages.map((message, index) => (
-                <div
-                  className={`grid max-w-3xl gap-2 ${
-                    message.role === "user" ? "ml-auto justify-items-end" : ""
-                  }`}
-                  key={index}
-                >
-                  <span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-600">
-                    {message.role === "assistant" ? "น้องแก่นฟ้า" : "You"}
-                  </span>
-                  <div
-                    className={`grid gap-3 rounded-md border p-3 leading-7 shadow-sm sm:p-4 ${
-                      message.role === "user"
-                        ? "border-cyan-300/30 bg-cyan-300/[0.08] text-cyan-50"
-                        : "border-white/10 bg-white/[0.045] text-zinc-100"
-                    }`}
-                  >
-                    {message.images?.length ? (
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        {message.images.map((image) => (
-                          <figure
-                            className="overflow-hidden rounded-md border border-white/10 bg-zinc-950/70"
-                            key={`${image.url}-${image.name}`}
-                          >
-                            <img
-                              alt={image.name}
-                              className="h-48 w-full object-cover"
-                              src={image.url}
-                            />
-                            <figcaption className="truncate px-3 py-2 text-xs text-zinc-400">
-                              {image.name}
-                            </figcaption>
-                          </figure>
-                        ))}
-                      </div>
-                    ) : message.imageUrl ? (
-                      <img
-                        alt={message.imageName || "Uploaded image"}
-                        className="max-h-80 w-full max-w-[420px] rounded-md object-contain"
-                        src={message.imageUrl}
-                      />
-                    ) : null}
-                    <p className="whitespace-pre-wrap">{message.content}</p>
-                  </div>
-                </div>
-              ))}
-              {isLoading && (
-                <div className="grid max-w-3xl gap-2">
-                  <span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-600">
-                    AI
-                  </span>
-                  <p className="flex items-center gap-3 rounded-md border border-white/10 bg-white/[0.045] p-4 text-sm text-zinc-400 shadow-sm">
-                    <Loader2 className="animate-spin text-cyan-300" size={16} />
-                    กำลังค้นเอกสารและร่างคำตอบ
-                  </p>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {error && (
-            <div className="mx-auto w-full max-w-6xl border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-sm text-amber-100 xl:rounded-md">
-              {error}
-            </div>
-          )}
-
-          <form
-            className="mx-auto grid w-full max-w-6xl grid-cols-[minmax(0,1fr)_44px_44px] gap-2 border border-x-0 border-b-0 border-white/10 bg-zinc-950/95 p-2 shadow-[0_0_40px_rgba(34,211,238,0.1)] xl:grid-cols-[minmax(0,1fr)_48px_48px] xl:gap-3 xl:rounded-md xl:border-x xl:border-b xl:bg-zinc-950/90 xl:p-3"
-            onSubmit={onSubmit}
-          >
-            {selectedImage && (
-              <div className="col-span-full grid grid-cols-[64px_minmax(0,1fr)_36px] items-center gap-3 rounded-md border border-white/10 bg-white/[0.04] p-2">
-                <img
-                  alt={selectedImage.file.name}
-                  className="h-12 w-16 rounded object-cover"
-                  src={selectedImage.previewUrl}
-                />
-                <span className="truncate text-sm text-zinc-400">
-                  {selectedImage.file.name}
-                </span>
-                <button
-                  aria-label="Remove image"
-                  className="grid size-9 place-items-center rounded-md text-zinc-500 transition hover:bg-white/10 hover:text-white"
-                  onClick={removeSelectedImage}
-                  type="button"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-            )}
-            <textarea
-              ref={inputRef}
-              aria-label="Message"
-              className="min-h-12 max-h-32 resize-y border-0 bg-transparent py-2 leading-6 text-zinc-100 outline-none placeholder:text-zinc-600 sm:min-h-14 sm:max-h-44 sm:py-3"
-              onChange={(event) => setInput(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey) {
-                  event.preventDefault();
-                  void sendMessage();
-                }
-              }}
-              onPaste={onImagePaste}
-              placeholder="ค้นหาคำถาม"
-              rows={2}
-              value={input}
-            />
-            <input
-              accept="image/gif,image/jpeg,image/png,image/webp"
-              className="hidden"
-              onChange={(event) => onImageSelected(event.target.files?.[0])}
-              ref={fileInputRef}
-              type="file"
-            />
-            <button
-              aria-label="Attach image"
-              className="grid size-11 place-items-center self-end rounded-md border border-white/10 bg-white/[0.04] text-cyan-200 transition hover:border-cyan-300/50 hover:bg-cyan-300/10 disabled:cursor-not-allowed disabled:opacity-45 sm:size-12"
-              onClick={() => fileInputRef.current?.click()}
-              type="button"
-            >
-              <ImagePlus size={20} />
-            </button>
-            <button
-              aria-label="Send message"
-              className="grid size-11 place-items-center self-end rounded-md bg-cyan-200 text-zinc-950 transition hover:bg-cyan-100 disabled:cursor-not-allowed disabled:opacity-45 sm:size-12"
-              disabled={!canSubmit}
-              type="submit"
-            >
-              {isLoading ? (
-                <Loader2 className="animate-spin" size={20} />
-              ) : (
-                <Send size={20} />
-              )}
-            </button>
-          </form>
+    <main className="weather-app">
+      {menuOpen && <button className="sidebar-backdrop" aria-label="ปิดเมนู" onClick={() => setMenuOpen(false)} />}
+      <aside id="chat-sidebar" className={`weather-sidebar ${menuOpen ? "is-open" : ""}`}>
+        <div className="sidebar-brand">
+          <span className="brand-mark"><RadarMascot compact /></span>
+          <div><span className="brand-eyebrow">THAI METEOROLOGICAL DEPARTMENT</span><h1>TMD KhonKaen<span>ผู้ช่วยอุตุนิยมวิทยา</span></h1></div>
+          <button className="icon-button mobile-close" aria-label="ปิดเมนู" onClick={() => setMenuOpen(false)}><X size={19} /></button>
+        </div>
+        <button className="new-chat-button" onClick={startNewChat} disabled={isLoading} type="button"><Plus size={18} />เริ่มแชตใหม่<Plus className="new-chat-end" size={14} /></button>
+        <nav className="sidebar-nav" aria-label="เมนูหลัก">
+          <span className="section-label">พื้นที่ทำงาน</span>
+          <button className="nav-item active" onClick={() => setMenuOpen(false)} aria-current="page"><MessageSquare size={18} />สนทนากับแก่นฟ้า<span className="nav-dot" /></button>
+          <Link className="nav-item" href="/chat_logs"><History size={18} />ประวัติการสนทนา<ArrowUpRight size={14} /></Link>
+        </nav>
+        <section className="sidebar-topics">
+          <h2 className="section-label">เริ่มต้นจากเรื่องที่สนใจ</h2>
+          {TOPICS.map(({ title, prompt, icon: Icon }) => <button className="topic-link" key={title} onClick={() => chooseTopic(prompt)}><Icon size={17} />{title}<ChevronRight size={14} /></button>)}
         </section>
-      </div>
+        <section className="knowledge-panel">
+          <div className="knowledge-title"><span className="knowledge-icon"><BookOpen size={18} /></span><h2>ตอบจากคลังความรู้</h2></div>
+          <p>ค้นเอกสารอุตุนิยมวิทยาเพื่อช่วยตอบคำถาม พร้อมแหล่งข้อมูลอ้างอิง</p>
+          <div className="knowledge-status"><span className="status-dot" />{sourceCount ? `ใช้เอกสารอ้างอิง ${sourceCount} รายการ` : "ค้นข้อมูลเมื่อคุณส่งคำถาม"}</div>
+        </section>
+        <div className="sidebar-footer"><span className="location-icon"><MapPin size={17} /></span><div>สถานีอุตุนิยมวิทยาขอนแก่น<span>Khon Kaen, Thailand</span></div></div>
+      </aside>
+
+      <section className="weather-workspace">
+        <header className="workspace-header">
+          <div className="workspace-heading"><button className="icon-button menu-toggle" aria-label="เปิดเมนู" aria-expanded={menuOpen} aria-controls="chat-sidebar" onClick={() => setMenuOpen(true)}><Menu size={21} /></button><span className="header-symbol"><CloudSun size={21} /></span><div>น้องแก่นฟ้า<span>ผู้ช่วยเรื่องฟ้า ฝน และอุตุนิยมวิทยา</span></div></div>
+          <span className="assistant-badge"><Sparkles size={13} /> AI Weather Assistant</span>
+          <button className="icon-button mobile-new-chat" aria-label="เริ่มแชตใหม่" disabled={isLoading} onClick={startNewChat}><Plus size={21} /></button>
+        </header>
+
+        <div className="conversation-scroll" role="region" aria-label="บทสนทนา" tabIndex={0}>
+          <div className={`conversation-content ${isWelcome ? "welcome-content" : ""}`}>
+            {isWelcome ? (
+              <section className="welcome-panel">
+                <div className="welcome-illustration"><span className="orbit orbit-one" /><span className="orbit orbit-two" /><span className="weather-spark spark-one">✦</span><span className="weather-spark spark-two">✧</span><RadarMascot /><span className="illustration-tag"><CloudSun size={14} /> ถามฟ้า ถามฝน</span></div>
+                <span className="welcome-eyebrow"><span /> YOUR WEATHER COMPANION</span>
+                <h2>เรื่องฟ้า เรื่องฝน<br />ให้<span>แก่นฟ้า</span>ช่วยนะครับ</h2>
+                <p className="welcome-description">สวัสดีครับ ผมคือน้องแก่นฟ้า ผู้ช่วยอุตุนิยมวิทยาของคุณ<br className="desktop-break" /> ถามเรื่องรหัส SYNOP ชนิดเมฆ หรือข้อมูลสถานีขอนแก่นได้เลย</p>
+                <div className="suggestion-grid">{TOPICS.map(({ title, description, prompt, icon: Icon, tone }) => <button className={`suggestion-card ${tone}`} key={title} onClick={() => chooseTopic(prompt)}><span className="suggestion-icon"><Icon size={21} /></span><ArrowUpRight className="suggestion-arrow" size={17} /><strong>{title}</strong><span>{description}</span></button>)}</div>
+                <div className="welcome-tip"><ImagePlus size={15} /> แนบภาพเมฆ เพื่อให้ช่วยวิเคราะห์ได้ด้วยนะครับ</div>
+              </section>
+            ) : <div className="message-list" role="log" aria-label="ข้อความสนทนา" aria-live="polite" aria-relevant="additions">
+              {messages.map((message, index) => <article className={`chat-message ${message.role}`} key={index}>
+                <div className="message-avatar">{message.role === "assistant" ? <RadarMascot compact /> : "คุณ"}</div>
+                <div className="message-body"><div className="message-author">{message.role === "assistant" ? "น้องแก่นฟ้า" : "คุณ"}{message.role === "assistant" && <span>AI</span>}</div>
+                  <div className="message-bubble">
+                    {message.images?.length ? <div className="message-images">{message.images.map((image) => <figure key={`${image.url}-${image.name}`}><img alt={image.name} src={image.url} /><figcaption>{image.name}</figcaption></figure>)}</div> : message.imageUrl ? <img className="uploaded-image" alt={message.imageName || "รูปภาพที่แนบ"} src={message.imageUrl} /> : null}
+                    <MessageText content={message.content} />
+                  </div>
+                  {message.role === "assistant" && index > 0 && <button className="copy-button" onClick={() => void copyMessage(message.content, index)} aria-label="คัดลอกคำตอบ">{copiedIndex === index ? <Check size={13} /> : <Copy size={13} />}{copiedIndex === index ? "คัดลอกแล้ว" : "คัดลอกคำตอบ"}</button>}
+                </div>
+              </article>)}
+              {isLoading && <div className="loading-message" role="status"><Loader2 className="animate-spin" size={17} /><span>แก่นฟ้ากำลังค้นข้อมูลและเตรียมคำตอบ<span className="loading-dots">...</span></span></div>}
+            </div>}
+            {sourceCount > 0 && <details className="source-panel"><summary><Database size={15} />แหล่งข้อมูลประกอบคำตอบ<span>{sourceCount} รายการ</span><ChevronRight size={15} /></summary><div className="source-list">{sources.map((source, index) => <article key={`${source.id}-${index}`}><span className="source-number">{index + 1}</span><div><h3>{String(source.metadata.title || source.metadata.source || source.id)}</h3><p>{source.content}</p></div></article>)}</div></details>}
+            <div ref={endRef} />
+          </div>
+        </div>
+
+        <div className="composer-area">
+          {(error || copyError) && <div className="chat-error" role="alert">{error || copyError}</div>}
+          <form className="chat-composer" onSubmit={onSubmit}>
+            {selectedImage && <div className="attachment-preview"><img alt={selectedImage.file.name} src={selectedImage.previewUrl} /><div><strong>รูปภาพที่แนบ</strong><span>{selectedImage.file.name}</span></div><button aria-label="นำรูปภาพออก" className="icon-button" onClick={removeSelectedImage} type="button"><X size={17} /></button></div>}
+            <textarea ref={inputRef} aria-label="คำถามถึงน้องแก่นฟ้า" onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void sendMessage(); } }} onPaste={onImagePaste} placeholder="วันนี้อยากรู้เรื่องอากาศอะไร ถามแก่นฟ้าได้เลย…" rows={2} value={input} />
+            <div className="composer-toolbar"><input accept="image/gif,image/jpeg,image/png,image/webp" className="hidden" onChange={(event) => onImageSelected(event.target.files?.[0])} ref={fileInputRef} type="file" /><button aria-label="แนบรูปภาพ" className="attach-button" onClick={() => fileInputRef.current?.click()} disabled={isLoading} type="button"><ImagePlus size={18} /><span>แนบรูปภาพ</span></button><span className="keyboard-hint">Enter เพื่อส่ง · Shift + Enter ขึ้นบรรทัดใหม่</span><button aria-label="ส่งข้อความ" className="send-button" disabled={!canSubmit} type="submit">{isLoading ? <Loader2 className="animate-spin" size={17} /> : <Send size={17} />}<span>ส่งข้อความ</span></button></div>
+          </form>
+          <p className="composer-disclaimer"><Sparkles size={12} /> แก่นฟ้าเป็นผู้ช่วย AI ควรตรวจสอบข้อมูลสำคัญกับประกาศกรมอุตุนิยมวิทยา</p>
+        </div>
+      </section>
     </main>
   );
 }
